@@ -5,7 +5,7 @@
 
 addon.author   = 'Riquelme';
 addon.name     = 'Homework';
-addon.version   = '3.10.1';
+addon.version   = '3.11';
 addon.desc      = 'Weekly homework tracker for FFXI';
 addon.link      = '';
 
@@ -795,6 +795,7 @@ local ASSAULT_ORDERS = {
     [764] = 'Lebros Cavern',
     [765] = 'Periqia',
     [766] = 'Ilrusi Atoll',
+    [878] = 'Nyzul Isle',
 };
 
 local ASSAULT_AREA_FULL = {
@@ -895,6 +896,31 @@ local ASSAULT_PTS = {
 };
 ASSAULT_PTS.by_zone = {};
 
+-- ---------------------------------------------------------------------------
+-- Nyzul Isle Investigation. Personal, no weekly reset, costs an assault tag.
+-- Rules read from LandSandBoat and Phoenix (their Nyzul scripts are identical);
+-- Horizon's own code is private, so nothing here is calculated when the game
+-- sends the number itself. Packets only, never chat:
+--   * tokens - Currencies menu (0x113), Sorrowful Sage (menu 278), the lobby
+--              Rune (menu 94), the Vending Box (menu 202) and the exit reward
+--   * floor  - lobby Rune: which starts are open, so only a block of five
+--            - exit: "Data up to and including Floor n has been recorded on
+--              your Runic Disc" - exact, and only sent when YOUR disc saved.
+--              Standing on a higher floor in someone else's run changes nothing.
+-- Lives inside ASSAULT_PTS: the main chunk is at Lua's 200-local limit.
+-- ---------------------------------------------------------------------------
+ASSAULT_PTS.nyzul = {
+    ZONE = 77, ROW_LABEL = 'Nyzul',
+    ORDERS_KI = 878, DISC_KI = 879, KEY_KI = 880,
+    MENU_SAGE = 278, MENU_RUNE = 94, MENU_FLOOR = 95, MENU_BOX = 202, MENU_EXIT = 1,
+    MISSION = 51,
+    TOKEN_MSG = 7502,      -- "You obtain <n> tokens!" (LSB text id)
+    -- Token price of starting floors 1, 6, 11 ... 96.
+    COST = { 0, 500, 550, 600, 650, 700, 750, 800, 850, 900,
+             1000, 1100, 1200, 1300, 1400, 1500, 1600, 1700, 1800, 1900 },
+};
+ASSAULT_PTS.EXIT_MENU  = 102;   -- the event every assault ends with
+
 -- Item icon straight out of the game's item resource: Ashita exposes the
 -- DAT's icon bytes as item.Bitmap / item.ImageSize, and D3DX can build a
 -- texture from that memory directly (black is the DAT's transparent key).
@@ -974,6 +1000,106 @@ function ASSAULT_PTS.add(a, area, reward)
     a.points[area] = a.points[area] + reward;
     a.points_est[area] = true;
     return true;
+end
+
+-- ---------------------------------------------------------------------------
+-- Promotion points (the hidden "AssaultPromotion" counter). LandSandBoat
+-- scripts/globals/assault/container.lua: every assault WIN adds +5 if that
+-- mission was never completed before, else +1 (Nyzul Isle the same, via
+-- its Rune of Transfer). The promotion quests open at 25 and set it back
+-- to 0 when the promotion completes. The game never shows it, so this counts
+-- wins and lets the player correct it by hand (Settings > Assault Promotion).
+--
+-- Which missions are already done comes from the quest log, packet 0x056:
+-- chunk 0x00C0 carries the completed-assault bitmap in body words 4-7 (bit
+-- index = mission id), chunk 0x0080 the current mission in body word 4
+-- (LSB 0x056_mission_other.cpp). The server only records the completion at
+-- Rytaal, after the win, so the bitmap at win time still says "new".
+-- ---------------------------------------------------------------------------
+ASSAULT_PTS.PROMO_NEED = 25;
+ASSAULT_PTS.MISSIONS   = 50;   -- 10 per area; Nyzul Isle (51) is not counted here
+
+function ASSAULT_PTS.on_log(a, chunk, data)
+    if a == nil or data == nil or #data < 0x24 then return false; end
+    if chunk == 0x0080 then
+        local cur = struct.unpack('I', data, 0x14 + 1) or 0;
+        if cur < 0 or cur > 127 then return false; end
+        if a.current_assault ~= cur then a.current_assault = cur; return true; end
+        return false;
+    end
+    if chunk ~= 0x00C0 then return false; end
+    if type(a.cleared) ~= 'table' then a.cleared = {}; end
+    local changed = a.cleared_known ~= true;
+    for w = 0, 3 do
+        local v = struct.unpack('I', data, 0x14 + w * 4 + 1) or 0;
+        for b = 0, 31 do
+            if math.floor(v / 2 ^ b) % 2 == 1 then
+                local key = tostring(w * 32 + b);
+                if a.cleared[key] ~= true then a.cleared[key] = true; changed = true; end
+            end
+        end
+    end
+    a.cleared_known = true;
+    return changed;
+end
+
+-- An assault win. Returns the points added, whether the mission was new,
+-- and the mission id; nil when this win was already counted.
+function ASSAULT_PTS.promo_win(a, forced)
+    if a == nil then return nil; end
+    if type(a.cleared) ~= 'table' then a.cleared = {}; end
+    local mission = forced or tonumber(a.current_assault) or 0;
+    local now = os.time();
+    local last = a.promo_last;
+    if type(last) == 'table' and last.mission == mission and now - (last.at or 0) < 120 then
+        return nil;   -- the same win reported twice
+    end
+    local first;
+    if mission > 0 then
+        first = a.cleared[tostring(mission)] ~= true;
+        a.cleared[tostring(mission)] = true;
+    else
+        first = false;   -- mission unknown: count the safe +1, fix by hand if it was new
+    end
+    local pts = first and 5 or 1;
+    a.promo = (tonumber(a.promo) or 0) + pts;
+    a.promo_last = { pts = pts, mission = mission, at = now, first = first };
+    return pts, first, mission;
+end
+
+function ASSAULT_PTS.promo_report(a, mission)
+    local pts, first = ASSAULT_PTS.promo_win(a, mission);
+    if pts == nil then return false; end
+    print_msg(string.format('Promotion points +%d (%s) - now %d/%d.', pts,
+        first and 'first clear' or 'repeat', a.promo, ASSAULT_PTS.PROMO_NEED));
+    return true;
+end
+
+-- The counter resets when the rank goes up. Call with the current rank.
+function ASSAULT_PTS.promo_sync(char_name, a)
+    if a == nil then return false; end
+    local rank = ASSAULT_PTS.rank(char_name, a);
+    if rank <= 0 then return false; end
+    local seen = tonumber(a.promo_rank);
+    if seen == nil then a.promo_rank = rank; return true; end
+    if rank > seen then
+        a.promo = 0;
+        a.promo_last = nil;
+        a.promo_rank = rank;
+        return true;
+    end
+    -- Never lowered: a stale reading followed by the real one would look like
+    -- a promotion and wipe the count.
+    return false;
+end
+
+function ASSAULT_PTS.cleared_count(a)
+    if a == nil or type(a.cleared) ~= 'table' then return 0; end
+    local n = 0;
+    for m = 1, ASSAULT_PTS.MISSIONS do
+        if a.cleared[tostring(m)] == true then n = n + 1; end
+    end
+    return n;
 end
 
 -- value (or nil), estimated flag, seconds since the last exact read (or nil)
@@ -1320,6 +1446,7 @@ local function get_char_tracking(char_name)
         display_settings.tracked[char_name].tasks[ASHU.ROW_LABEL] = true;
         display_settings.tracked[char_name].timers[ASSAULT_ROW_LABEL] = true;
         display_settings.tracked[char_name].timers[ISNM_ROW_LABEL] = true;
+        display_settings.tracked[char_name].timers[ASSAULT_PTS.nyzul.ROW_LABEL] = true;
         display_settings.tracked[char_name].tasks[LIMBUS_ROW_LABEL] = true;
     else
         -- For existing characters, only add NEW tasks/timers that don't exist yet
@@ -1362,6 +1489,9 @@ local function get_char_tracking(char_name)
 
         if tracking.timers[ISNM_ROW_LABEL] == nil then
             tracking.timers[ISNM_ROW_LABEL] = true;
+        end
+        if tracking.timers[ASSAULT_PTS.nyzul.ROW_LABEL] == nil then
+            tracking.timers[ASSAULT_PTS.nyzul.ROW_LABEL] = true;
         end
         if tracking.tasks[ASHU.ROW_LABEL] == nil then
             tracking.tasks[ASHU.ROW_LABEL] = true;
@@ -1573,9 +1703,30 @@ function sanitize_loaded_settings(st)
                 if type(k) ~= 'string' then cd.assault_data.points_seen[k] = nil;
                 else cd.assault_data.points_seen[k] = num(v, 0, 0); end
             end
+            cd.assault_data.promo = num(cd.assault_data.promo, 0, 0, 99);
+            if cd.assault_data.promo_rank ~= nil then
+                cd.assault_data.promo_rank = num(cd.assault_data.promo_rank, nil, 1, 11);
+            end
+            cd.assault_data.cleared = tbl(cd.assault_data.cleared);
+            for k, v in pairs(cd.assault_data.cleared) do
+                if type(k) ~= 'string' or v ~= true then cd.assault_data.cleared[k] = nil; end
+            end
+            cd.assault_data.cleared_known = cd.assault_data.cleared_known == true;
+            if type(cd.assault_data.promo_last) ~= 'table' then cd.assault_data.promo_last = nil; end
+            cd.assault_data.current_assault = num(cd.assault_data.current_assault, 0, 0, 127);
             cd.assault_data.points_est = tbl(cd.assault_data.points_est);
             for k, v in pairs(cd.assault_data.points_est) do
                 if type(k) ~= 'string' or v ~= true then cd.assault_data.points_est[k] = nil; end
+            end
+            do
+                local n = tbl(cd.nyzul_data);
+                n.tokens = num(n.tokens, nil, 0);
+                n.floor  = num(n.floor, nil, 0, 100);
+                if n.floor ~= nil then n.floor = math.floor(n.floor); end
+                for _, k in ipairs({ 'tokens_est', 'floor_block', 'running', 'paid' }) do
+                    if n[k] ~= true then n[k] = nil; end
+                end
+                cd.nyzul_data = n;
             end
             -- A total without a read timestamp predates the zone check above
             -- and cannot be trusted: forget it and show ? until a real read.
@@ -2016,6 +2167,107 @@ function ASSAULT_PTS.rank(char_name, a)
     return 0, nil;
 end
 
+-- ---------------------------------------------------------------------------
+-- Nyzul bookkeeping
+-- ---------------------------------------------------------------------------
+function ASSAULT_PTS.nyzul.data(cd)
+    if type(cd.nyzul_data) ~= 'table' then cd.nyzul_data = {}; end
+    return cd.nyzul_data;
+end
+
+function ASSAULT_PTS.nyzul.set_tokens(cd, v)
+    if v == nil or v < 0 or v >= 10000000 then return false; end
+    local n = ASSAULT_PTS.nyzul.data(cd);
+    local changed = n.tokens ~= v or n.tokens_est ~= nil;
+    n.tokens = v;
+    n.tokens_est = nil;
+    return changed;
+end
+
+function ASSAULT_PTS.nyzul.set_floor(cd, floor, exact)
+    local n = ASSAULT_PTS.nyzul.data(cd);
+    if not exact and n.floor ~= nil and math.min(95, math.floor(n.floor / 5) * 5) == floor then
+        return false;   -- the block agrees with what we already know
+    end
+    local block = (not exact) or nil;
+    if n.floor == floor and n.floor_block == block then return false; end
+    n.floor = floor;
+    n.floor_block = block;
+    return true;
+end
+
+-- Exit reward. Also the only proof of a win, so it feeds the promotion count.
+function ASSAULT_PTS.nyzul.reward(cd, tokens)
+    local n = ASSAULT_PTS.nyzul.data(cd);
+    if n.paid == true then return; end
+    n.paid = true;
+    if n.tokens ~= nil then
+        n.tokens = n.tokens + tokens;
+        n.tokens_est = true;
+    end
+    if cd.assault_data == nil then cd.assault_data = new_assault_data(); end
+    print_success(string.format('Nyzul: +%s tokens.', ASSAULT_PTS.fmt(tokens)));
+    ASSAULT_PTS.promo_report(cd.assault_data, ASSAULT_PTS.nyzul.MISSION);
+    save_settings();
+end
+
+-- floor text, highest open start (or nil), its price, next boss (or nil)
+function ASSAULT_PTS.nyzul.view(cd)
+    local n = cd and cd.nyzul_data or nil;
+    if type(n) ~= 'table' or n.floor == nil then return '?', nil, nil, nil; end
+    local f = n.floor;
+    local txt = tostring(f);
+    if n.floor_block then txt = string.format('%d-%d', f, f >= 95 and 100 or f + 4); end
+    local k = math.min(20, math.floor(f / 5) + 1);
+    local boss = (math.floor(f / 20) + 1) * 20;
+    return txt, k * 5 - 4, ASSAULT_PTS.nyzul.COST[k], boss <= 100 and boss or nil;
+end
+
+function ASSAULT_PTS.nyzul.token_text(cd)
+    local n = cd and cd.nyzul_data or nil;
+    if type(n) ~= 'table' or n.tokens == nil then return nil; end
+    return (n.tokens_est and '~' or '') .. ASSAULT_PTS.fmt(n.tokens);
+end
+
+-- A message sent to you (0x02A). num is its first number, num2 the second.
+function ASSAULT_PTS.on_message(cd, zone, mes, num, num2)
+    local nz = ASSAULT_PTS.nyzul;
+    ASSAULT_PTS.last_msg = { zone = zone, num = num, at = os.time() };
+    if zone == nz.ZONE then
+        if num == nz.DISC_KI and num2 >= 1 and num2 <= 100 then
+            -- Identified by the Runic Disc itself, so no text id is involved.
+            if nz.set_floor(cd, num2, true) then save_settings(); end
+            print_success('Nyzul: floor ' .. num2 .. ' saved on your Runic Disc.');
+        elseif mes == nz.TOKEN_MSG and num > 100 and num < 100000 and num ~= nz.DISC_KI then
+            nz.reward(cd, num);
+        end
+        return;
+    end
+    if ASSAULT_PTS.WIN_MSG[mes] then ASSAULT_PTS.on_win(num, ASSAULT_PTS.by_zone[zone]); end
+end
+
+-- An event opening (0x032 or 0x034). The reward line is always the last thing
+-- said before the exit event, so this pair catches the reward even if the
+-- server numbers its text lines differently from LandSandBoat.
+function ASSAULT_PTS.on_event(cd, zone, menu)
+    local nz = ASSAULT_PTS.nyzul;
+    if zone == nz.ZONE and menu == nz.MENU_FLOOR then
+        local n = nz.data(cd);
+        n.running = true;
+        n.paid = nil;
+        return;
+    end
+    local m = ASSAULT_PTS.last_msg;
+    if m == nil or m.zone ~= zone or (os.time() - m.at) > 3 then return; end
+    if zone == nz.ZONE and menu == nz.MENU_EXIT then
+        local n = nz.data(cd);
+        if n.running and m.num > 100 and m.num < 100000 and m.num ~= nz.DISC_KI then nz.reward(cd, m.num); end
+        n.running = nil;
+    elseif menu == ASSAULT_PTS.EXIT_MENU and ASSAULT_PTS.by_zone[zone] ~= nil
+        and m.num >= 100 and m.num <= 10000 then
+        ASSAULT_PTS.on_win(m.num, ASSAULT_PTS.by_zone[zone]);
+    end
+end
 
 local function assault_holding_tag(char_name)
     return ki_held(char_name, IMPERIAL_ARMY_ID_TAG);
@@ -2179,6 +2431,8 @@ do
     add(IMPERIAL_ARMY_ID_TAG); add(ASSAULT_ARMBAND);
     add(ISNM_CONFIDENTIAL_KI); add(ISNM_SECRET_KI);
     for id in pairs(ASSAULT_ORDERS) do add(id); end
+    add(ASSAULT_PTS.nyzul.DISC_KI); add(ASSAULT_PTS.nyzul.KEY_KI);
+    for _, id in ipairs(ASSAULT_PTS.BADGES) do add(id); end
     add(COOKBOOK_KI_ID); add(SPICEGALS_KI_ID); add(UNINVITED_KI_ID);
     for _, id in pairs(ECOWARRIOR_KI_IDS) do add(id); end
 end
@@ -2666,6 +2920,15 @@ end
 local function on_ki_gained(ki_id)
     local char_data = get_char_data();
     if char_data == nil then return; end
+    -- A brand new Runic Disc is an empty one.
+    if ki_id == ASSAULT_PTS.nyzul.DISC_KI then
+        ASSAULT_PTS.nyzul.set_floor(char_data, 0, true);
+        save_settings();
+        return;
+    elseif ki_id == ASSAULT_PTS.nyzul.KEY_KI then
+        print_success('Runic Key obtained - floor 100 cleared!');
+        return;
+    end
     -- An Imperial order landing in the bag is the ISNM purchase; Shajaf's lock
     -- runs from now until JST midnight. If the addon was off at purchase time,
     -- this instead fires on the next baseline and stamps the lock late - the
@@ -3438,6 +3701,14 @@ local function format_assault_line(char_data, char_name)
     return HDR .. icon .. ' Assault \30\071(' .. table.concat(bits, ', ') .. ')\30\106';
 end
 
+function ASSAULT_PTS.nyzul.chat_line(char_name)
+    local cd = tracker.settings.characters[char_name];
+    local tok = ASSAULT_PTS.nyzul.token_text(cd);
+    local floor = ASSAULT_PTS.nyzul.view(cd);
+    return HDR .. ' \30\110Nyzul\30\106 \30\071(floor ' .. floor .. ', ' .. (tok or '?') .. ' tokens'
+        .. (ki_held(char_name, ASSAULT_PTS.nyzul.KEY_KI) and ', Runic Key' or '') .. ')\30\106';
+end
+
 -- The Ashu Talif chain in chat: fights left and the next action.
 local function format_ashu_line(char_data)
     local icon, key, status = ASHU.describe(char_data);
@@ -3564,6 +3835,7 @@ local function print_weekly_block(char_name, char_data, current_time)
     print(format_task_line("X'sKnife", char_data));
     print(format_ashu_line(char_data));
     print(format_assault_line(char_data, char_name));
+    print(ASSAULT_PTS.nyzul.chat_line(char_name));
     print(format_isnm_line(char_name));
     for _, task in ipairs(tracker.settings.tasks) do
         local line = nil;
@@ -3581,6 +3853,7 @@ local function print_timer_block(char_name, char_data, current_time)
     print_msg('====================');
     -- Assault and ISNM head the Timers panel, so they head this print too.
     print(format_assault_line(char_data, char_name));
+    print(ASSAULT_PTS.nyzul.chat_line(char_name));
     print(format_isnm_line(char_name));
     for _, enm in ipairs(ENM_KEY_ITEMS) do
         print(format_timer_line(enm, char_data.enm_timers[enm.name], current_time));
@@ -4618,6 +4891,180 @@ function ASSAULT_PTS.item_card(id)
     ui.theme.tip_end();
 end
 
+-- Promotion card on the Assault tab.
+function ASSAULT_PTS.draw_promo(char_name, a)
+    if a == nil then return; end
+    if ASSAULT_PTS.promo_sync(char_name, a) then save_settings(); end
+    local need = ASSAULT_PTS.PROMO_NEED;
+    local p = tonumber(a.promo) or 0;
+    local rank = ASSAULT_PTS.rank(char_name, a);
+    local dim = ui.theme.rgba(ui.theme.accents.text_dim, 1.0);
+    draw_gradient_header('Promotion Points', imgui.GetContentRegionAvail(),
+        'Hidden points toward your next mercenary rank. 25 opens the\n'
+     .. 'promotion quest from Naja Salaheem.\n\n'
+     .. '+5 the first time you win an assault mission, +1 for a repeat.\n'
+     .. 'Only wins count. Resets to 0 when your rank goes up.\n\n'
+     .. 'The game never shows this number, so it is counted from your wins.\n'
+     .. 'Nyzul Isle wins count too. Missed one? Fix the number in\n'
+     .. 'Settings > Assault Promotion.\n\n'
+     .. 'Abquhbah in Whitegate hints the real stage:\n'
+     .. '0-7, 8-11, 12-18, 19-24, 25+.', 'weeklies', string.format('%d / %d', math.min(p, 99), need));
+
+    local avail = imgui.GetContentRegionAvail();
+    local width = type(avail) == 'table' and avail[1] or avail;
+    local lh = imgui.GetTextLineHeight();
+    local sx, sy = imgui.GetCursorScreenPos();
+    local dl = imgui.GetWindowDrawList();
+    local bh = math.max(6, lh * 0.45);
+    local frac = math.min(1, p / need);
+    local acc = (p >= need) and { 0.0, 1.0, 0.0 } or ui.theme.accents.gold;
+    ui.theme.rect(dl, { sx, sy + 2 }, { sx + width, sy + 2 + bh }, imgui.GetColorU32({ 1.0, 1.0, 1.0, 0.07 }), 3.0);
+    if frac > 0 then
+        ui.theme.rect(dl, { sx, sy + 2 }, { sx + width * frac, sy + 2 + bh }, imgui.GetColorU32(ui.theme.rgba(acc, 0.9)), 3.0);
+    end
+    -- Abquhbah's five stage marks: 8, 12, 19, 25.
+    for _, m in ipairs({ 8, 12, 19 }) do
+        local mx = sx + width * (m / need);
+        dl:AddLine({ mx, sy + 1 }, { mx, sy + 3 + bh }, imgui.GetColorU32({ 0.0, 0.0, 0.0, 0.6 }), 1.5);
+    end
+    imgui.Dummy({ width, bh + 6 });
+
+    imgui.PushTextWrapPos(imgui.GetCursorPosX() + width);
+    if rank >= 11 then
+        imgui.TextColored(dim, 'Captain - there is no higher rank.');
+    elseif p >= need then
+        local pulse = 0.65 + 0.35 * math.sin(os.clock() * 2.0);
+        imgui.TextColored({ 0.2, 1.0, 0.2, pulse }, 'Ready - talk to Naja Salaheem for your promotion.');
+    else
+        local left = need - p;
+        imgui.Text(string.format('%d to go.', left));
+        imgui.SameLine();
+        imgui.TextColored(dim, string.format('That is %d new mission%s, or %d repeats.',
+            math.ceil(left / 5), (math.ceil(left / 5) == 1) and '' or 's', left));
+    end
+    if a.cleared_known then
+        local n = ASSAULT_PTS.cleared_count(a);
+        imgui.TextColored(dim, string.format('Missions ever cleared: %d / %d  (%d still worth +5)',
+            n, ASSAULT_PTS.MISSIONS, ASSAULT_PTS.MISSIONS - n));
+    else
+        imgui.TextColored(dim, 'Zone once so the quest log tells which missions are new.');
+    end
+    local last = a.promo_last;
+    if type(last) == 'table' and last.pts then
+        local mtxt = (last.mission == ASSAULT_PTS.nyzul.MISSION) and 'Nyzul Isle' or (last.mission and last.mission > 0) and ('mission #' .. last.mission) or 'mission unknown';
+        imgui.TextColored(dim, string.format('Last win: +%d (%s, %s)', last.pts,
+            last.first and 'first clear' or 'repeat', mtxt));
+    end
+    imgui.PopTextWrapPos();
+    imgui.Spacing();
+end
+
+-- Manual editor for the promotion counter (Settings tab).
+function ASSAULT_PTS.draw_promo_settings(char_name)
+    local cd = char_name and tracker.settings.characters[char_name] or nil;
+    draw_gradient_header('Assault Promotion', imgui.GetContentRegionAvail(),
+        'Correct the promotion point count by hand - for wins made before\n'
+     .. 'this tracker, or after asking Abquhbah.\n'
+     .. 'Uses the character picked on the Tasks tab.', 'settings');
+    if cd == nil then
+        imgui.TextColored({ 0.7, 0.7, 0.7, 1.0 }, 'No character selected.');
+        return;
+    end
+    if cd.assault_data == nil then cd.assault_data = new_assault_data(); end
+    local a = cd.assault_data;
+    local p = tonumber(a.promo) or 0;
+    local function set(v)
+        a.promo = math.max(0, math.min(99, v));
+        save_settings();
+    end
+    imgui.Text(char_name .. ':');
+    imgui.SameLine();
+    if imgui.SmallButton('-5##promo') then set(p - 5); end
+    imgui.SameLine();
+    if imgui.SmallButton('-1##promo') then set(p - 1); end
+    imgui.SameLine();
+    imgui.TextColored({ ui.theme.accents.gold[1], ui.theme.accents.gold[2], ui.theme.accents.gold[3], 1.0 },
+        string.format('%d / %d', p, ASSAULT_PTS.PROMO_NEED));
+    imgui.SameLine();
+    if imgui.SmallButton('+1##promo') then set(p + 1); end
+    imgui.SameLine();
+    if imgui.SmallButton('+5##promo') then set(p + 5); end
+    imgui.SameLine();
+    if imgui.SmallButton('Reset##promo') then set(0); end
+end
+
+-- Tasks tab: one line, "Nyzul  Floor 47 ... 3,450 tokens".
+function ASSAULT_PTS.draw_nyzul_row(char_name, col_name, col_status)
+    local cd = tracker.settings.characters[char_name];
+    local floor, start, cost, boss = ASSAULT_PTS.nyzul.view(cd);
+    local tok = ASSAULT_PTS.nyzul.token_text(cd);
+    ui.theme.begin_row(false);
+    imgui.SetCursorPosX(col_name);
+    imgui.Text(ASSAULT_PTS.nyzul.ROW_LABEL);
+    imgui.SameLine(0, ui.theme.text_w('M'));
+    imgui.TextColored((floor == '?') and { 1.0, 1.0, 0.0, 1.0 } or ui.theme.rgba(ui.theme.accents.text_dim, 1.0), 'Floor ' .. floor);
+    imgui.SameLine();
+    imgui.SetCursorPosX(col_status);
+    ui.theme.pill((tok or '?') .. ' tokens', tok and { 0.4, 0.7, 0.9, 1.0 } or { 1.0, 1.0, 0.0, 1.0 });
+    if ui.theme.row_hovered then
+        ui.theme.tip_begin();
+        imgui.TextColored({ 1.0, 0.92, 0.6, 1.0 }, 'Nyzul Isle');
+        if start ~= nil then
+            imgui.Text(string.format('Best start: floor %d (%s tokens)', start, ASSAULT_PTS.fmt(cost)));
+            imgui.Text('Next boss: ' .. (boss and ('floor ' .. boss) or 'none left'));
+        else
+            imgui.Text('Floor shows after you use the lobby Rune of Transfer.');
+        end
+        if tok == nil then imgui.Text('Tokens: open Menu > Status > Currencies.'); end
+        imgui.TextColored(ui.theme.rgba(ui.theme.accents.text_dim, 1.0), 'Click to open the Assault tab');
+        ui.theme.tip_end();
+        if imgui.IsMouseClicked(0) then ui.goto_tab = 'Assault'; end
+    end
+end
+
+-- Assault tab: the Nyzul section, above the five areas.
+function ASSAULT_PTS.draw_extra(char_name, base)
+    local em = icon_text_w('M');
+    local avail = imgui.GetContentRegionAvail();
+    local width = type(avail) == 'table' and avail[1] or avail;
+    local dim   = ui.theme.rgba(ui.theme.accents.text_dim, 1.0);
+    local white = { 1.0, 1.0, 1.0, 1.0 };
+    local green = { 0.0, 1.0, 0.0, 1.0 };
+    local yellow = { 1.0, 1.0, 0.0, 1.0 };
+    local function line(label, value, color)
+        ui.theme.begin_row(false);
+        imgui.TextColored(dim, label);
+        imgui.SameLine();
+        imgui.SetCursorPosX(base + width - ui.theme.text_w(value) - em * 0.5);
+        imgui.TextColored(color or white, value);
+    end
+
+    local cd = tracker.settings.characters[char_name];
+    local floor, start, cost, boss = ASSAULT_PTS.nyzul.view(cd);
+    local tok = ASSAULT_PTS.nyzul.token_text(cd);
+    local tokens = cd and cd.nyzul_data and cd.nyzul_data.tokens or nil;
+    draw_gradient_header('Nyzul Isle', avail,
+        'Tokens: Currencies menu, Sorrowful Sage, or inside Nyzul.\n'
+     .. 'Saved floor: exact when your Runic Disc records it on exit.\n'
+     .. 'The lobby Rune only tells which five floors you are in (45-49).\n'
+     .. '~ marks tokens counted since the last exact read.\n\n'
+     .. 'No weekly limit: each run costs one assault tag.', 'weeklies');
+    ui.theme.rows_reset('weeklies');
+    line('Tokens', tok or '?', tok and white or yellow);
+    line('Saved floor', floor == '?' and '?' or (floor .. ' / 100'), floor == '?' and yellow or white);
+    if start == nil then
+        line('Best start', '?', yellow);
+        line('Next boss', '?', yellow);
+    else
+        line('Best start', string.format('Floor %d (%s tokens)', start, ASSAULT_PTS.fmt(cost)),
+            (cost == 0 or (tokens ~= nil and tokens >= cost)) and green or yellow);
+        line('Next boss', boss and ('Floor ' .. boss) or 'None left', ui.theme.rgba(ui.theme.accents.gold, 1.0));
+    end
+    local key = ki_held(char_name, ASSAULT_PTS.nyzul.KEY_KI);
+    line('Runic Key', key and 'Yes' or 'No', key and green or white);
+    imgui.Spacing();
+end
+
 function ASSAULT_PTS.draw_tab(char_name, char_data, current_time)
     local em = icon_text_w('M');
     local base = imgui.GetCursorPosX();
@@ -4691,6 +5138,9 @@ function ASSAULT_PTS.draw_tab(char_name, char_data, current_time)
     end
     imgui.PopTextWrapPos();
     ui.theme.end_panel(panel);
+
+    ASSAULT_PTS.draw_promo(char_name, a);
+    ASSAULT_PTS.draw_extra(char_name, base);
 
     -- Five areas
     draw_gradient_header('Assault Points', imgui.GetContentRegionAvail(),
@@ -5612,6 +6062,11 @@ local function render_ui()
                 .. (pts and ('\nAssault points here: ' .. pts) or ''));
         end
 
+        -- Nyzul: saved floor and tokens.
+        if tracking.timers[ASSAULT_PTS.nyzul.ROW_LABEL] ~= false then
+            ASSAULT_PTS.draw_nyzul_row(char_name, timer_col_name, timer_col_status);
+        end
+
         -- ISNM: one line. Icon answers "am I holding an order" (ready to
         -- fight); the status is Shajaf's buy clock. Personal and daily - the
         -- weekly reset never touches it.
@@ -6053,6 +6508,11 @@ local function render_ui()
                         tracking.timers[ASSAULT_ROW_LABEL] = asl_box[1];
                         save_display_settings();
                     end
+                    local nyz_box = { tracking.timers[ASSAULT_PTS.nyzul.ROW_LABEL] ~= false };
+                    if imgui.Checkbox(ASSAULT_PTS.nyzul.ROW_LABEL, nyz_box) then
+                        tracking.timers[ASSAULT_PTS.nyzul.ROW_LABEL] = nyz_box[1];
+                        save_display_settings();
+                    end
                     local isnm_box = { tracking.timers[ISNM_ROW_LABEL] ~= false };
                     if imgui.Checkbox(ISNM_ROW_LABEL, isnm_box) then
                         tracking.timers[ISNM_ROW_LABEL] = isnm_box[1];
@@ -6072,6 +6532,10 @@ local function render_ui()
                         imgui.Unindent(2);
                     end
                 end
+
+                imgui.Spacing();
+                imgui.Spacing();
+                ASSAULT_PTS.draw_promo_settings(ui.selected_name or tracker.current_char);
 
                 imgui.EndTabItem();
             end
@@ -6290,6 +6754,23 @@ ashita.events.register('unload', 'unload_cb', function()
     save_display_settings();
 end);
 
+-- An assault win, from the 0x02A packet. A repeat of the same packet within
+-- a few seconds is ignored.
+function ASSAULT_PTS.on_win(reward, sh)
+    if os.clock() - (tracker.assault_win_clock or -1000) < 10 then return; end
+    tracker.assault_win_clock = os.clock();
+    sh = sh or ASSAULT_PTS.by_zone[get_zone_id()];
+    local cd = get_char_data();
+    if cd == nil then return; end
+    if cd.assault_data == nil then cd.assault_data = new_assault_data(); end
+    local changed = false;
+    if sh ~= nil and reward ~= nil then
+        changed = ASSAULT_PTS.add(cd.assault_data, sh.area, reward);
+    end
+    if ASSAULT_PTS.promo_report(cd.assault_data) then changed = true; end
+    if changed then save_settings(); end
+end
+
 ashita.events.register('text_in', 'text_in_cb', function(e)
     -- Same reasoning as packet_in: an injected chat line is not evidence.
     if e.injected then return; end
@@ -6440,6 +6921,21 @@ ashita.events.register('packet_out', 'packet_out_cb', function(e)
     local option = struct.unpack('I', e.data, 0x08 + 1) or 0;
     local zone   = struct.unpack('H', e.data, 0x10 + 1) or 0;
     local menu   = struct.unpack('H', e.data, 0x12 + 1) or 0;
+    if zone == ASSAULT_PTS.nyzul.ZONE then
+        local nz = ASSAULT_PTS.nyzul;
+        local mode = struct.unpack('H', e.data, 0x0E + 1) or 0;
+        if menu == nz.MENU_BOX and mode == 0 then nz.box_open = nil; end
+        if menu == nz.MENU_RUNE and mode == 0 and nz.COST[option] ~= nil and nz.COST[option] > 0 then
+            local cd = get_char_data();
+            local n = cd and nz.data(cd) or nil;
+            if n ~= nil and n.tokens ~= nil and n.tokens >= nz.COST[option] then
+                n.tokens = n.tokens - nz.COST[option];
+                n.tokens_est = true;
+                save_settings();
+            end
+        end
+        return;
+    end
     on_menu_reply(zone, menu, option);
 end);
 
@@ -6552,25 +7048,35 @@ ashita.events.register('packet_in', 'packet_in_cb', function(e)
             if ASSAULT_PTS.set(cd.assault_data, sh.area, v) then changed = true; end
             off = off + 4;
         end
+        -- Nyzul tokens sit right after the five areas.
+        if #data >= off + 4 and ASSAULT_PTS.nyzul.set_tokens(cd, struct.unpack('i', data, off + 1)) then changed = true; end
         if changed then save_settings(); end
         return;
     end
 
-    -- "You gain <n> Assault points!" inside an assault: add the reward.
+    -- Text lines carrying numbers: assault rewards, Nyzul rewards and saves.
     if id == 0x002A then
         if data == nil or #data < 0x1C then return; end
-        local sh = ASSAULT_PTS.by_zone[get_zone_id()];
-        if sh == nil then return; end
-        local mes = struct.unpack('H', data, 0x1A + 1);
-        if not ASSAULT_PTS.WIN_MSG[mes] then return; end
+        local zone = get_zone_id();
+        if zone ~= ASSAULT_PTS.nyzul.ZONE and ASSAULT_PTS.by_zone[zone] == nil then return; end
         local uid = struct.unpack('I', data, 0x04 + 1);
         local ok, me = pcall(function() return AshitaCore:GetMemoryManager():GetParty():GetMemberServerId(0); end);
         if ok and type(me) == 'number' and me ~= 0 and uid ~= me then return; end
-        local reward = struct.unpack('i', data, 0x08 + 1);
         local cd = get_char_data();
         if cd == nil then return; end
-        if cd.assault_data == nil then cd.assault_data = new_assault_data(); end
-        if ASSAULT_PTS.add(cd.assault_data, sh.area, reward) then save_settings(); end
+        -- The server adds 0x8000 to the text id of lines addressed to a player.
+        ASSAULT_PTS.on_message(cd, zone, struct.unpack('H', data, 0x1A + 1) % 0x8000,
+            struct.unpack('i', data, 0x08 + 1), struct.unpack('i', data, 0x0C + 1));
+        return;
+    end
+
+    -- Vending Box purchases refresh the token count while its menu is open.
+    if id == 0x005C then
+        if ASSAULT_PTS.nyzul.box_open and data ~= nil and #data >= 0x0C then
+            local cd = get_char_data();
+            if cd ~= nil and get_zone_id() == ASSAULT_PTS.nyzul.ZONE
+                and ASSAULT_PTS.nyzul.set_tokens(cd, struct.unpack('i', data, 0x08 + 1)) then save_settings(); end
+        end
         return;
     end
 
@@ -6579,6 +7085,8 @@ ashita.events.register('packet_in', 'packet_in_cb', function(e)
         if tracker.current_char == nil or tracker.current_char == 'Unknown' then return; end
         local mzone = struct.unpack('H', data, 0x0A + 1) or 0;
         local mid   = struct.unpack('H', data, 0x0C + 1) or 0;
+        local cd_ev = get_char_data();
+        if cd_ev ~= nil then ASSAULT_PTS.on_event(cd_ev, mzone, mid); end
         on_quest_menu(mzone, mid);
         return;
     end
@@ -6588,6 +7096,33 @@ ashita.events.register('packet_in', 'packet_in_cb', function(e)
             pcall(function()
                 if #data < MENU_OFFSET_MENU_ID + 2 then return; end
                 local menu_id = struct.unpack('H', data, MENU_OFFSET_MENU_ID + 1);
+
+                -- Nyzul: Sorrowful Sage, the lobby Rune and the Vending Box.
+                do
+                    local nz = ASSAULT_PTS.nyzul;
+                    local ezone = struct.unpack('H', data, MENU_OFFSET_ZONE + 1);
+                    local cd = get_char_data();
+                    if cd ~= nil then
+                        ASSAULT_PTS.on_event(cd, ezone, menu_id);
+                        if ezone == 50 and menu_id == nz.MENU_SAGE then
+                            if nz.set_tokens(cd, struct.unpack('i', data, 0x10 + 1)) then save_settings(); end
+                            return;
+                        elseif ezone == nz.ZONE and menu_id == nz.MENU_BOX then
+                            nz.box_open = true;
+                            if nz.set_tokens(cd, struct.unpack('i', data, 0x0C + 1)) then save_settings(); end
+                            return;
+                        elseif ezone == nz.ZONE and menu_id == nz.MENU_RUNE then
+                            local changed = nz.set_tokens(cd, struct.unpack('i', data, 0x0C + 1));
+                            -- Bit k is CLEAR when start k (floor 5k-4) is open.
+                            local mask = struct.unpack('I', data, 0x24 + 1);
+                            local top = 1;
+                            while top < 20 and math.floor(mask / 2 ^ (top + 1)) % 2 == 0 do top = top + 1; end
+                            if mask ~= 0 and nz.set_floor(cd, (top - 1) * 5, false) then changed = true; end
+                            if changed then save_settings(); end
+                            return;
+                        end
+                    end
+                end
 
                 -- Halshaob in Nashmau: menu 302 is the payment, and its
                 -- params carry (item id, count, QUEST ID). Captured three
@@ -6654,6 +7189,7 @@ ashita.events.register('packet_in', 'packet_in_cb', function(e)
                         a.rank_seen_at = os.time();
                     end
                     if ASSAULT_PTS.set(a, giver_area, points) then changed = true; end
+                    if ASSAULT_PTS.promo_sync(tracker.current_char, a) then changed = true; end
                     -- Opening a mission giver's menu usually changes nothing, and
                     -- a full serialise per menu open just feeds the save spam.
                     if changed then save_settings(); end
@@ -6732,6 +7268,9 @@ ashita.events.register('packet_in', 'packet_in_cb', function(e)
         if chunk ~= 0x0080 and chunk ~= 0x00C0 then return; end
         local char_data = get_char_data();
         if char_data == nil then return; end
+        if char_data.assault_data == nil then char_data.assault_data = new_assault_data(); end
+        local ok_log, log_changed = pcall(ASSAULT_PTS.on_log, char_data.assault_data, chunk, data);
+        if ok_log and log_changed then save_settings(); end
         local ash = ASHU.data_for(char_data);
         local b = data:byte(4 + 12 + 1) or 0;   -- quests 101..103 live in body byte 12
         local changed = false;
@@ -6882,6 +7421,10 @@ ashita.events.register('packet_in', 'packet_in_cb', function(e)
         local offset = ki_table_type * 512;
         local suppressed = tracker.login_state.suppress_ki_events;
         local kis = tracker.kis;
+        -- Losses are handled before gains: cancelled orders turning back into a
+        -- tag arrive in one packet, and Nyzul's orders (878) sort after the tag
+        -- (787), so in id order the refund looked like a new tag from Rytaal.
+        local gained = {};
         -- 64 bytes, 8 bits each. The old loop re-read the same byte once per bit,
         -- so 512 unpacks per packet and seven packets per zone.
         for byte_index = 0, 63 do
@@ -6893,16 +7436,23 @@ ashita.events.register('packet_in', 'packet_in_cb', function(e)
                     local has_ki = bit.band(bit.rshift(ki_byte, bit_index), 1) == 1;
                     local was = kis[ki_position];
                     if (not suppressed) and was ~= nil and has_ki ~= was then
-                        if has_ki then on_ki_gained(ki_position); else on_ki_lost(ki_position); end
+                        if has_ki then gained[#gained + 1] = ki_position; else on_ki_lost(ki_position); end
                     end
                     kis[ki_position] = has_ki;
                 end
             end
         end
+        for _, ki_position in ipairs(gained) do on_ki_gained(ki_position); end
         -- Only count while a zone-in rebaseline is actually running. Ordinary
         -- mid-session key item changes also arrive as 0x055, and after seven of
         -- them this branch used to fire spuriously - a pointless scan and save.
         if not (tracker.login_state.suppress_ki_events or tracker.login_state.waiting_for_ki) then
+            -- A new Wildcat Badge is a promotion.
+            local cd_r = get_char_data();
+            if tracker.kis_initialized and cd_r ~= nil
+                and ASSAULT_PTS.promo_sync(tracker.current_char, cd_r.assault_data) then
+                save_settings();
+            end
             return;
         end
         tracker.login_state.ki_packets_received = tracker.login_state.ki_packets_received + 1;
@@ -6920,6 +7470,11 @@ ashita.events.register('packet_in', 'packet_in_cb', function(e)
             -- would quietly go stale until a manual /hw scan.
             local char_data = get_char_data();
             if char_data ~= nil then
+                -- Full key item list: no Runic Disc means never entered Nyzul.
+                if kis[ASSAULT_PTS.nyzul.DISC_KI] == false then
+                    ASSAULT_PTS.nyzul.set_floor(char_data, 0, true);
+                end
+                ASSAULT_PTS.promo_sync(tracker.current_char, char_data.assault_data);
                 scan_key_items(true);
             end
         end
@@ -7044,6 +7599,8 @@ ashita.events.register('command', 'command_cb', function(e)
         help_line('/hw weeklys',      'Weekly checklist in chat');
         help_line('/hw timers',       'ENM / Limbus timers in chat');
         help_line('/hw assault',      'Assault points per area in chat');
+        help_line('/hw nyzul',        'Nyzul floor and tokens in chat');
+        help_line('/hw nyzul <floor>','Set your saved Nyzul floor by hand');
         help_line('/hw chars',        'All characters and their progress');
         help_line('/hw chars <name>', 'Week & timers for one character');
         print('');
@@ -7095,7 +7652,20 @@ ashita.events.register('command', 'command_cb', function(e)
             print(string.format('  \30\110%-28s\30\106 %s', ASSAULT_AREA_FULL[sh.area] or sh.area,
                 v and ('\30\071' .. (est and '~' or '') .. ASSAULT_PTS.fmt(v) .. '\30\106') or '\30\104?\30\106'));
         end
+        print(string.format('  \30\110%-28s\30\106 \30\071%d/%d\30\106', 'Promotion points', a and a.promo or 0, ASSAULT_PTS.PROMO_NEED));
+        print(ASSAULT_PTS.nyzul.chat_line(tracker.current_char));
         print('  \30\071? = not read yet. Open Menu > Status > Currencies once to sync.\30\106');
+        return;
+    end
+    if (args[2] == 'nyzul') then
+        if args[3] ~= nil then
+            local f = tonumber(args[3]);
+            if f == nil or f ~= math.floor(f) or f < 0 or f > 100 then print_error('Usage: /hw nyzul <0-100>'); return; end
+            ASSAULT_PTS.nyzul.set_floor(char_data, f, true);
+            save_settings();
+            print_success('Nyzul saved floor set to ' .. f .. '.');
+        end
+        print(ASSAULT_PTS.nyzul.chat_line(tracker.current_char));
         return;
     end
     if (args[2] == 'chars' or args[2] == 'char') then
