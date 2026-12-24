@@ -2,14 +2,15 @@
 
 Weekly task tracker for FFXI Horizon Server.
 
-This addon tracks your weekly objectives, ENM timers and Assault points. It was created specifically for Horizon Server due to differences in EcoWarrior mechanics and includes tracking for the custom Highwind NM and the Ashu Talif quest chain.
+This addon tracks your weekly objectives, ENM timers, Assault points and Nyzul Isle progress. It was created specifically for Horizon Server due to differences in EcoWarrior mechanics and includes tracking for the custom Highwind NM and the Ashu Talif quest chain.
 
 ## Tracked Tasks
 - Dynamis entry
 - Limbus entry
 - X'sKnife
 - Ashu Talif chain (Scouting > Royal Painter Escort > Targeting the Captain)
-- Assault tags, points and mercenary rank
+- Assault tags, points, promotion points and mercenary rank
+- Nyzul Isle (saved floor, tokens and Runic Key)
 - ISNM Imperial orders (2000 / 3000)
 - EcoWarrior (with nation rotation)
 - Highwind
@@ -29,6 +30,8 @@ This addon tracks your weekly objectives, ENM timers and Assault points. It was 
 - **Assault tab**
   - Assault points for all five areas, read from the Currencies menu, the mission givers and assault wins - nothing is ever sent to the server
   - Mercenary rank from your Wildcat Badge, shown as an 11-step ladder
+  - Promotion points: counts your wins toward the next rank (+5 for a new mission, +1 for a repeat, 25 needed)
+  - Nyzul Isle: tokens, saved floor, best start and its cost, next boss, Runic Key
   - Each mission giver's reward list with prices: green stripe = buy it now, blue fill = how close your points are, greyed with a rank chip = not unlocked yet
   - Hover any reward for its in-game item card (icon, slot, stats, level, jobs)
   - Hover the Assault row on the Tasks tab for a quick view of all five totals; click it to open the tab
@@ -47,6 +50,8 @@ This addon tracks your weekly objectives, ENM timers and Assault points. It was 
 ## Commands
 - `/hw` - Toggle window (always opens on the Tasks tab)
 - `/hw assault` - Assault points and rank in chat
+- `/hw nyzul` - Nyzul floor and tokens in chat
+- `/hw nyzul <floor>` - Set your saved Nyzul floor by hand
 - `/hw help` - Full command list
 
 ## Setup
@@ -57,7 +62,9 @@ This addon tracks your weekly objectives, ENM timers and Assault points. It was 
   - Talk to Rytaal in Whitegate to pick up your Assault tag count.
   - Talk to Shajaf in Whitegate to sync the ISNM daily lock.
   - Pay Halshaob in Nashmau (or wait one weekly reset) to sync the Ashu Talif chain.
-  - Open Menu > Status > Currencies once to sync your Assault points.
+  - Open Menu > Status > Currencies once to sync your Assault points and Nyzul tokens.
+  - Use the lobby Rune of Transfer in Nyzul Isle to sync your floor (exact once your Runic Disc saves on exit).
+  - Set your promotion points once in Settings > Assault Promotion - wins from before the addon are not counted.
 - Anything still showing `?` mid-week settles by itself at the next weekly reset.
 
 <table><tr>
