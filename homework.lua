@@ -903,7 +903,8 @@ ASSAULT_PTS.by_zone = {};
 -- sends the number itself. Packets only, never chat:
 --   * tokens - Currencies menu (0x113), Sorrowful Sage (menu 278), the lobby
 --              Rune (menu 94), the Vending Box (menu 202) and the exit reward
---   * floor  - lobby Rune: which starts are open, so only a block of five
+--   * floor  - Sorrowful Sage (menu 278) sends the exact saved floor
+--            - lobby Rune: which starts are open, so only a block of five
 --            - exit: "Data up to and including Floor n has been recorded on
 --              your Runic Disc" - exact, and only sent when YOUR disc saved.
 --              Standing on a higher floor in someone else's run changes nothing.
@@ -5013,7 +5014,7 @@ function ASSAULT_PTS.draw_nyzul_row(char_name, col_name, col_status)
             imgui.Text(string.format('Best start: floor %d (%s tokens)', start, ASSAULT_PTS.fmt(cost)));
             imgui.Text('Next boss: ' .. (boss and ('floor ' .. boss) or 'none left'));
         else
-            imgui.Text('Floor shows after you use the lobby Rune of Transfer.');
+            imgui.Text('Talk to Sorrowful Sage in Whitegate to load your floor.');
         end
         if tok == nil then imgui.Text('Tokens: open Menu > Status > Currencies.'); end
         imgui.TextColored(ui.theme.rgba(ui.theme.accents.text_dim, 1.0), 'Click to open the Assault tab');
@@ -5045,7 +5046,7 @@ function ASSAULT_PTS.draw_extra(char_name, base)
     local tokens = cd and cd.nyzul_data and cd.nyzul_data.tokens or nil;
     draw_gradient_header('Nyzul Isle', avail,
         'Tokens: Currencies menu, Sorrowful Sage, or inside Nyzul.\n'
-     .. 'Saved floor: exact when your Runic Disc records it on exit.\n'
+     .. 'Saved floor: Sorrowful Sage, or when your Runic Disc saves on exit.\n'
      .. 'The lobby Rune only tells which five floors you are in (45-49).\n'
      .. '~ marks tokens counted since the last exact read.\n\n'
      .. 'No weekly limit: each run costs one assault tag.', 'weeklies');
@@ -7105,7 +7106,16 @@ ashita.events.register('packet_in', 'packet_in_cb', function(e)
                     if cd ~= nil then
                         ASSAULT_PTS.on_event(cd, ezone, menu_id);
                         if ezone == 50 and menu_id == nz.MENU_SAGE then
-                            if nz.set_tokens(cd, struct.unpack('i', data, 0x10 + 1)) then save_settings(); end
+                            local changed = nz.set_tokens(cd, struct.unpack('i', data, 0x10 + 1));
+                            -- 0x18 is your saved floor (captured live on Horizon: 0x24
+                            -- while he said "up to Floor 36"). LandSandBoat never fills
+                            -- it in, so a 0 must not wipe a floor we already know,
+                            -- unless that was 100 and the disc started over.
+                            local f = struct.unpack('i', data, 0x18 + 1);
+                            local known = nz.data(cd).floor;
+                            if f >= 0 and f <= 100 and (f > 0 or known == nil or known == 100)
+                                and nz.set_floor(cd, f, true) then changed = true; end
+                            if changed then save_settings(); end
                             return;
                         elseif ezone == nz.ZONE and menu_id == nz.MENU_BOX then
                             nz.box_open = true;
@@ -7599,8 +7609,6 @@ ashita.events.register('command', 'command_cb', function(e)
         help_line('/hw weeklys',      'Weekly checklist in chat');
         help_line('/hw timers',       'ENM / Limbus timers in chat');
         help_line('/hw assault',      'Assault points per area in chat');
-        help_line('/hw nyzul',        'Nyzul floor and tokens in chat');
-        help_line('/hw nyzul <floor>','Set your saved Nyzul floor by hand');
         help_line('/hw chars',        'All characters and their progress');
         help_line('/hw chars <name>', 'Week & timers for one character');
         print('');
@@ -7655,17 +7663,6 @@ ashita.events.register('command', 'command_cb', function(e)
         print(string.format('  \30\110%-28s\30\106 \30\071%d/%d\30\106', 'Promotion points', a and a.promo or 0, ASSAULT_PTS.PROMO_NEED));
         print(ASSAULT_PTS.nyzul.chat_line(tracker.current_char));
         print('  \30\071? = not read yet. Open Menu > Status > Currencies once to sync.\30\106');
-        return;
-    end
-    if (args[2] == 'nyzul') then
-        if args[3] ~= nil then
-            local f = tonumber(args[3]);
-            if f == nil or f ~= math.floor(f) or f < 0 or f > 100 then print_error('Usage: /hw nyzul <0-100>'); return; end
-            ASSAULT_PTS.nyzul.set_floor(char_data, f, true);
-            save_settings();
-            print_success('Nyzul saved floor set to ' .. f .. '.');
-        end
-        print(ASSAULT_PTS.nyzul.chat_line(tracker.current_char));
         return;
     end
     if (args[2] == 'chars' or args[2] == 'char') then

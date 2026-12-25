@@ -50,8 +50,6 @@ This addon tracks your weekly objectives, ENM timers, Assault points and Nyzul I
 ## Commands
 - `/hw` - Toggle window (always opens on the Tasks tab)
 - `/hw assault` - Assault points and rank in chat
-- `/hw nyzul` - Nyzul floor and tokens in chat
-- `/hw nyzul <floor>` - Set your saved Nyzul floor by hand
 - `/hw help` - Full command list
 
 ## Setup
@@ -63,7 +61,7 @@ This addon tracks your weekly objectives, ENM timers, Assault points and Nyzul I
   - Talk to Shajaf in Whitegate to sync the ISNM daily lock.
   - Pay Halshaob in Nashmau (or wait one weekly reset) to sync the Ashu Talif chain.
   - Open Menu > Status > Currencies once to sync your Assault points and Nyzul tokens.
-  - Use the lobby Rune of Transfer in Nyzul Isle to sync your floor (exact once your Runic Disc saves on exit).
+  - Talk to Sorrowful Sage in Whitegate to sync your Nyzul floor and tokens.
   - Set your promotion points once in Settings > Assault Promotion - wins from before the addon are not counted.
 - Anything still showing `?` mid-week settles by itself at the next weekly reset.
 
