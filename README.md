@@ -10,7 +10,7 @@ This addon tracks your weekly objectives, ENM timers, Assault points and Nyzul I
 - X'sKnife
 - Ashu Talif chain (Scouting > Royal Painter Escort > Targeting the Captain)
 - Assault tags, points, promotion points and mercenary rank
-- Nyzul Isle (saved floor, tokens and Runic Key)
+- Nyzul Isle (next start, saved floor, tokens and Runic Key)
 - ISNM Imperial orders (2000 / 3000)
 - EcoWarrior (with nation rotation)
 - Highwind
@@ -31,7 +31,7 @@ This addon tracks your weekly objectives, ENM timers, Assault points and Nyzul I
   - Assault points for all five areas, read from the Currencies menu, the mission givers and assault wins - nothing is ever sent to the server
   - Mercenary rank from your Wildcat Badge, shown as an 11-step ladder
   - Promotion points: counts your wins toward the next rank (+5 for a new mission, +1 for a repeat, 25 needed)
-  - Nyzul Isle: tokens, saved floor, best start and its cost, next boss, Runic Key
+  - Nyzul Isle: tokens, saved floor, next start and its cost, next boss, Runic Key
   - Each mission giver's reward list with prices: green stripe = buy it now, blue fill = how close your points are, greyed with a rank chip = not unlocked yet
   - Hover any reward for its in-game item card (icon, slot, stats, level, jobs)
   - Hover the Assault row on the Tasks tab for a quick view of all five totals; click it to open the tab

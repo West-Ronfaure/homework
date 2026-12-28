@@ -5,7 +5,7 @@
 
 addon.author   = 'Riquelme';
 addon.name     = 'Homework';
-addon.version   = '3.11';
+addon.version   = '3.12';
 addon.desc      = 'Weekly homework tracker for FFXI';
 addon.link      = '';
 
@@ -1724,7 +1724,7 @@ function sanitize_loaded_settings(st)
                 n.tokens = num(n.tokens, nil, 0);
                 n.floor  = num(n.floor, nil, 0, 100);
                 if n.floor ~= nil then n.floor = math.floor(n.floor); end
-                for _, k in ipairs({ 'tokens_est', 'floor_block', 'running', 'paid' }) do
+                for _, k in ipairs({ 'tokens_est', 'floor_block', 'running', 'paid', 'sage_ok' }) do
                     if n[k] ~= true then n[k] = nil; end
                 end
                 cd.nyzul_data = n;
@@ -2238,7 +2238,9 @@ function ASSAULT_PTS.on_message(cd, zone, mes, num, num2)
         if num == nz.DISC_KI and num2 >= 1 and num2 <= 100 then
             -- Identified by the Runic Disc itself, so no text id is involved.
             if nz.set_floor(cd, num2, true) then save_settings(); end
-            print_success('Nyzul: floor ' .. num2 .. ' saved on your Runic Disc.');
+            local _, start = nz.view(cd);
+            print_success('Nyzul: floor ' .. num2 .. ' saved.'
+                .. (num2 < 100 and (' Next start: floor ' .. start .. '.') or ''));
         elseif mes == nz.TOKEN_MSG and num > 100 and num < 100000 and num ~= nz.DISC_KI then
             nz.reward(cd, num);
         end
@@ -3705,8 +3707,8 @@ end
 function ASSAULT_PTS.nyzul.chat_line(char_name)
     local cd = tracker.settings.characters[char_name];
     local tok = ASSAULT_PTS.nyzul.token_text(cd);
-    local floor = ASSAULT_PTS.nyzul.view(cd);
-    return HDR .. ' \30\110Nyzul\30\106 \30\071(floor ' .. floor .. ', ' .. (tok or '?') .. ' tokens'
+    local _, start = ASSAULT_PTS.nyzul.view(cd);
+    return HDR .. ' \30\110Nyzul\30\106 \30\071(start ' .. (start or '?') .. ', ' .. (tok or '?') .. ' tokens'
         .. (ki_held(char_name, ASSAULT_PTS.nyzul.KEY_KI) and ', Runic Key' or '') .. ')\30\106';
 end
 
@@ -4994,7 +4996,7 @@ function ASSAULT_PTS.draw_promo_settings(char_name)
     if imgui.SmallButton('Reset##promo') then set(0); end
 end
 
--- Tasks tab: one line, "Nyzul  Floor 47 ... 3,450 tokens".
+-- Tasks tab: one line, "Nyzul  Start 46 ... 3,450 tokens".
 function ASSAULT_PTS.draw_nyzul_row(char_name, col_name, col_status)
     local cd = tracker.settings.characters[char_name];
     local floor, start, cost, boss = ASSAULT_PTS.nyzul.view(cd);
@@ -5003,7 +5005,7 @@ function ASSAULT_PTS.draw_nyzul_row(char_name, col_name, col_status)
     imgui.SetCursorPosX(col_name);
     imgui.Text(ASSAULT_PTS.nyzul.ROW_LABEL);
     imgui.SameLine(0, ui.theme.text_w('M'));
-    imgui.TextColored((floor == '?') and { 1.0, 1.0, 0.0, 1.0 } or ui.theme.rgba(ui.theme.accents.text_dim, 1.0), 'Floor ' .. floor);
+    imgui.TextColored((floor == '?') and { 1.0, 1.0, 0.0, 1.0 } or ui.theme.rgba(ui.theme.accents.text_dim, 1.0), 'Start ' .. (start or '?'));
     imgui.SameLine();
     imgui.SetCursorPosX(col_status);
     ui.theme.pill((tok or '?') .. ' tokens', tok and { 0.4, 0.7, 0.9, 1.0 } or { 1.0, 1.0, 0.0, 1.0 });
@@ -5011,7 +5013,8 @@ function ASSAULT_PTS.draw_nyzul_row(char_name, col_name, col_status)
         ui.theme.tip_begin();
         imgui.TextColored({ 1.0, 0.92, 0.6, 1.0 }, 'Nyzul Isle');
         if start ~= nil then
-            imgui.Text(string.format('Best start: floor %d (%s tokens)', start, ASSAULT_PTS.fmt(cost)));
+            imgui.Text('Saved floor: ' .. floor);
+            imgui.Text(string.format('Next start: floor %d (%s tokens)', start, ASSAULT_PTS.fmt(cost)));
             imgui.Text('Next boss: ' .. (boss and ('floor ' .. boss) or 'none left'));
         else
             imgui.Text('Talk to Sorrowful Sage in Whitegate to load your floor.');
@@ -5054,10 +5057,10 @@ function ASSAULT_PTS.draw_extra(char_name, base)
     line('Tokens', tok or '?', tok and white or yellow);
     line('Saved floor', floor == '?' and '?' or (floor .. ' / 100'), floor == '?' and yellow or white);
     if start == nil then
-        line('Best start', '?', yellow);
+        line('Next start', '?', yellow);
         line('Next boss', '?', yellow);
     else
-        line('Best start', string.format('Floor %d (%s tokens)', start, ASSAULT_PTS.fmt(cost)),
+        line('Next start', string.format('Floor %d (%s tokens)', start, ASSAULT_PTS.fmt(cost)),
             (cost == 0 or (tokens ~= nil and tokens >= cost)) and green or yellow);
         line('Next boss', boss and ('Floor ' .. boss) or 'None left', ui.theme.rgba(ui.theme.accents.gold, 1.0));
     end
@@ -7109,11 +7112,13 @@ ashita.events.register('packet_in', 'packet_in_cb', function(e)
                             local changed = nz.set_tokens(cd, struct.unpack('i', data, 0x10 + 1));
                             -- 0x18 is your saved floor (captured live on Horizon: 0x24
                             -- while he said "up to Floor 36"). LandSandBoat never fills
-                            -- it in, so a 0 must not wipe a floor we already know,
-                            -- unless that was 100 and the disc started over.
+                            -- it in, so a 0 only counts once he has given a real
+                            -- floor before, or when clearing 100 (which can empty the
+                            -- disc) was within reach of the last known floor.
                             local f = struct.unpack('i', data, 0x18 + 1);
                             local known = nz.data(cd).floor;
-                            if f >= 0 and f <= 100 and (f > 0 or known == nil or known == 100)
+                            if f > 0 and f <= 100 then nz.data(cd).sage_ok = true; end
+                            if f >= 0 and f <= 100 and (f > 0 or known == nil or known >= 80 or nz.data(cd).sage_ok)
                                 and nz.set_floor(cd, f, true) then changed = true; end
                             if changed then save_settings(); end
                             return;
